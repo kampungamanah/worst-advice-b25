@@ -88,8 +88,24 @@ const candidates: Candidate[] = [
 
 function checkCandidate(c: Candidate): void {
   const line = c.line;
-  if (line.includes("\n") || line.includes("\r")) {
+  // Stricter form guard: the gate is a single plain-text line, so reject
+  // anything that could smuggle in extra structure or waste characters —
+  // line breaks in any encoding, control characters, tabs, links, doubled
+  // spaces, and leading or trailing padding.
+  if (/[\n\r\u2028\u2029]/.test(line)) {
     throw new Error("candidate is not one line: " + line);
+  }
+  if (/[\u0000-\u001f\u007f]/.test(line)) {
+    throw new Error("candidate contains a control character: " + line);
+  }
+  if (/(https?:\/\/|www\.)/i.test(line)) {
+    throw new Error("candidate contains a link: " + line);
+  }
+  if (line.includes("  ")) {
+    throw new Error("candidate contains a double space: " + line);
+  }
+  if (line !== line.trim()) {
+    throw new Error("candidate has leading or trailing white space: " + line);
   }
   if (line.trim().length === 0) {
     throw new Error("candidate is only white space");
@@ -149,11 +165,42 @@ if (!writtenTo) {
 }
 
 // Read it back and verify byte-for-byte, the way the gate will see it.
-const readBack = readFileSync(writtenTo, "utf8");
+// Compare raw bytes, not just the decoded string: a stray BOM, a trailing
+// newline byte, or a re-encoded character would survive a string compare
+// in some decoders but still change what the gate counts.
+const rawBytes = readFileSync(writtenTo);
+const expectedBytes = Buffer.from(chosen.line, "utf8");
+if (!rawBytes.equals(expectedBytes)) {
+  throw new Error(
+    "read-back bytes differ from the chosen line (" +
+      rawBytes.length +
+      " bytes on disk, " +
+      expectedBytes.length +
+      " expected)",
+  );
+}
+if (
+  rawBytes.length >= 3 &&
+  rawBytes[0] === 0xef &&
+  rawBytes[1] === 0xbb &&
+  rawBytes[2] === 0xbf
+) {
+  throw new Error("written entry starts with a UTF-8 BOM");
+}
+if (rawBytes.includes(0x0a) || rawBytes.includes(0x0d)) {
+  throw new Error("written entry contains a line-break byte");
+}
+if (rawBytes[rawBytes.length - 1] !== 0x2e) {
+  throw new Error("written entry does not end on the final period byte");
+}
+const readBack = rawBytes.toString("utf8");
 if (readBack !== chosen.line) {
   throw new Error("read-back does not match the chosen line");
 }
-const bytes = Buffer.byteLength(readBack, "utf8");
+const bytes = rawBytes.length;
+if (bytes !== Buffer.byteLength(readBack, "utf8")) {
+  throw new Error("byte count does not round-trip through UTF-8 decoding");
+}
 if (readBack.length < 1 || readBack.length > 140 || readBack.trim().length === 0) {
   throw new Error("written entry fails the gate length check");
 }
